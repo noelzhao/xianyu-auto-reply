@@ -26,6 +26,10 @@ from common.services.account_cooldown import (
     DEFAULT_COOLDOWN_SECONDS,
     account_cooldown_manager,
 )
+from common.services.search_account_rotation import (
+    rotate_accounts,
+    rotation_enabled,
+)
 from common.services.xianyu_search_client import XianyuSearchClient, parse_search_item
 from common.utils.time_utils import get_beijing_now_naive
 
@@ -173,6 +177,15 @@ async def search_once(
     candidates = [
         account for account in accounts if account.account_id in available_ids
     ]
+    # 按天轮换（D9 口径②）：同一天固定一个首选号，跨天换号；
+    # 首选号冷却/风控时按轮换后的顺序试下一个号，主备语义保留。
+    rotated = rotation_enabled()
+    if rotated:
+        candidates = rotate_accounts(candidates, enabled=True)
+        logger.info(
+            f"【搜索网关】按天轮换选号: 顺序={[a.account_id for a in candidates]}"
+            "（关闭用环境变量 XY_SEARCH_ROTATION=off）"
+        )
     if not candidates:
         retry_after = DEFAULT_COOLDOWN_SECONDS
         raise SearchGatewayError(
