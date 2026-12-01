@@ -10,6 +10,7 @@
 - 经实测，该搜索接口在仅携带 sign + 登录 Cookie 的情况下即可正常返回，无需 bx-ua/bx-umidtoken。
 - token 失效（FAIL_SYS_TOKEN_EXOIRED）时自动重试。
 """
+
 from __future__ import annotations
 
 import json
@@ -27,7 +28,13 @@ SEARCH_VERSION = "1.0"
 class XianyuSearchClient:
     """闲鱼商品搜索客户端（单账号）"""
 
-    def __init__(self, cookie_id: str, cookies_str: str, owner_id: Optional[int] = None, proxy: Optional[str] = None):
+    def __init__(
+        self,
+        cookie_id: str,
+        cookies_str: str,
+        owner_id: Optional[int] = None,
+        proxy: Optional[str] = None,
+    ):
         self.cookie_id = cookie_id
         self.cookies_str = cookies_str
         self.owner_id = owner_id
@@ -38,10 +45,15 @@ class XianyuSearchClient:
         price_min: Optional[float],
         price_max: Optional[float],
         publish_days: Optional[int] = None,
+        personal_only: bool = True,
     ) -> str:
-        """构造 searchFilter（个人闲置 + 上新天数 + 价格区间），多个条件以分号拼接。"""
-        # 固定只采集个人卖家闲置（quickFilter:filterPersonal;）
-        parts: List[str] = ["quickFilter:filterPersonal;"]
+        """构造 searchFilter（个人闲置 + 上新天数 + 价格区间），多个条件以分号拼接。
+
+        personal_only 默认 True，保持监控采集「只看个人闲置」的既有口径；
+        竞争度分析需要看到职业卖家时传 False，否则会系统性低估竞争。
+        """
+        # 默认只采集个人卖家闲置（quickFilter:filterPersonal;），关闭时不带该条件
+        parts: List[str] = ["quickFilter:filterPersonal;"] if personal_only else []
         # 上新天数筛选：publishDays:N;
         if publish_days:
             try:
@@ -52,8 +64,24 @@ class XianyuSearchClient:
                 pass
         # 价格区间筛选：priceRange:lo,hi;
         if price_min is not None or price_max is not None:
-            lo = "" if price_min is None else (str(int(price_min)) if float(price_min).is_integer() else str(price_min))
-            hi = "undefined" if price_max is None else (str(int(price_max)) if float(price_max).is_integer() else str(price_max))
+            lo = (
+                ""
+                if price_min is None
+                else (
+                    str(int(price_min))
+                    if float(price_min).is_integer()
+                    else str(price_min)
+                )
+            )
+            hi = (
+                "undefined"
+                if price_max is None
+                else (
+                    str(int(price_max))
+                    if float(price_max).is_integer()
+                    else str(price_max)
+                )
+            )
             parts.append(f"priceRange:{lo},{hi};")
         return "".join(parts)
 
@@ -67,6 +95,7 @@ class XianyuSearchClient:
         price_min: Optional[float] = None,
         price_max: Optional[float] = None,
         publish_days: Optional[int] = None,
+        personal_only: bool = True,
     ) -> Dict[str, Any]:
         """调用搜索接口（令牌过期自动刷新重试、Session/风控切换账号）。
 
@@ -75,7 +104,9 @@ class XianyuSearchClient:
              account_invalid: bool, error: str, punish_url: str}
             punish_url 仅在触发验证类风控时有值，调用方可据此走远程过风控后重试。
         """
-        search_filter = self._build_search_filter(price_min, price_max, publish_days)
+        search_filter = self._build_search_filter(
+            price_min, price_max, publish_days, personal_only
+        )
         data = {
             "pageNumber": page_number,
             "keyword": keyword,
@@ -93,9 +124,16 @@ class XianyuSearchClient:
         }
 
         result = await mtop_call(
-            self.cookie_id, self.cookies_str, SEARCH_API, SEARCH_VERSION, data,
+            self.cookie_id,
+            self.cookies_str,
+            SEARCH_API,
+            SEARCH_VERSION,
+            data,
             owner_id=self.owner_id,
-            extra_params={"spm_cnt": "a21ybx.search.0.0", "spm_pre": "a21ybx.home.searchInput.0"},
+            extra_params={
+                "spm_cnt": "a21ybx.search.0.0",
+                "spm_pre": "a21ybx.home.searchInput.0",
+            },
             proxy=self.proxy,
         )
         # 令牌刷新后回写实例 Cookie
@@ -114,11 +152,19 @@ class XianyuSearchClient:
             result_list = data_node.get("resultList", []) or []
             result_info = data_node.get("resultInfo", {}) or {}
             has_next = bool(result_info.get("hasNextPage"))
-            return {"success": True, "items": result_list, "has_next_page": has_next,
-                    "account_invalid": False, "error": "", "punish_url": ""}
+            return {
+                "success": True,
+                "items": result_list,
+                "has_next_page": has_next,
+                "account_invalid": False,
+                "error": "",
+                "punish_url": "",
+            }
 
         return {
-            "success": False, "items": [], "has_next_page": False,
+            "success": False,
+            "items": [],
+            "has_next_page": False,
             "account_invalid": bool(result.get("account_invalid")),
             "error": result.get("error") or "搜索失败",
             # 风控验证链接（punish），供调用方走远程过风控服务求解后重试
@@ -158,7 +204,9 @@ def parse_search_item(result_entry: dict) -> Optional[Dict[str, Any]]:
         商品信息字典（含 item_id 等）；无法解析出 item_id 时返回 None
     """
     try:
-        main = (((result_entry or {}).get("data") or {}).get("item") or {}).get("main") or {}
+        main = (((result_entry or {}).get("data") or {}).get("item") or {}).get(
+            "main"
+        ) or {}
     except Exception:  # noqa: BLE001
         return None
     if not main:
@@ -167,11 +215,18 @@ def parse_search_item(result_entry: dict) -> Optional[Dict[str, Any]]:
     ex_content = main.get("exContent") or {}
     click_args = ((main.get("clickParam") or {}).get("args")) or {}
 
-    item_id = str(ex_content.get("itemId") or click_args.get("item_id") or click_args.get("id") or "").strip()
+    item_id = str(
+        ex_content.get("itemId")
+        or click_args.get("item_id")
+        or click_args.get("id")
+        or ""
+    ).strip()
     if not item_id:
         return None
 
-    title = ex_content.get("title") or (ex_content.get("detailParams") or {}).get("title")
+    title = ex_content.get("title") or (ex_content.get("detailParams") or {}).get(
+        "title"
+    )
     # 价格：优先取 clickParam.args 里的纯数字价格，其次 detailParams.soldPrice，
     # 最后兜底解析 exContent.price 富文本数组（[{text:'¥'},{text:'8500'}]）
     price = click_args.get("price") or click_args.get("displayPrice")
@@ -189,7 +244,9 @@ def parse_search_item(result_entry: dict) -> Optional[Dict[str, Any]]:
             price = str(raw_price)
     area = ex_content.get("area")
     pic_url = ex_content.get("picUrl")
-    seller_nick = ex_content.get("userNickName") or (ex_content.get("detailParams") or {}).get("userNick")
+    seller_nick = ex_content.get("userNickName") or (
+        ex_content.get("detailParams") or {}
+    ).get("userNick")
     seller_id = click_args.get("seller_id")
     seller_avatar = ex_content.get("userAvatarUrl")
     publish_time = click_args.get("publishTime")
@@ -202,7 +259,9 @@ def parse_search_item(result_entry: dict) -> Optional[Dict[str, Any]]:
     service_ut = click_args.get("serviceUtParams")
     if service_ut:
         try:
-            ut_list = json.loads(service_ut) if isinstance(service_ut, str) else service_ut
+            ut_list = (
+                json.loads(service_ut) if isinstance(service_ut, str) else service_ut
+            )
         except (ValueError, TypeError):
             ut_list = None
         for ut in ut_list or []:
