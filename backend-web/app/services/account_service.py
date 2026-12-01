@@ -7,6 +7,7 @@
 3. Cookie更新
 4. 扫码登录账号创建/更新
 """
+
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -45,7 +46,8 @@ class AccountService:
                 "pk": row.id,
                 "id": row.account_id,
                 "remark": row.remark or "",
-                "enabled": (row.status or "active").strip().lower() not in {"inactive", "disabled", "suspended", "deleted"},
+                "enabled": (row.status or "active").strip().lower()
+                not in {"inactive", "disabled", "suspended", "deleted"},
                 "show_browser": bool(row.show_browser),
             }
             for row in result.all()
@@ -86,7 +88,7 @@ class AccountService:
         owner_username: str | None = None,
     ) -> tuple[list[XYAccount], int]:
         """获取账号列表（分页），支持多条件筛选
-        
+
         Args:
             owner_id: 用户ID，None表示查询所有用户（管理员）
             page: 页码
@@ -107,14 +109,14 @@ class AccountService:
             (账号列表, 总数)
         """
         from sqlalchemy import func, and_, or_
-        
+
         base_stmt = select(XYAccount)
         conditions = []
-        
+
         # 用户ID筛选
         if owner_id is not None:
             conditions.append(XYAccount.owner_id == owner_id)
-        
+
         # 状态筛选 - 与 _status_to_enabled 函数保持一致
         # inactive/disabled/suspended/deleted 视为禁用，其他视为启用
         if status is not None:
@@ -125,15 +127,21 @@ class AccountService:
             elif status == "inactive":
                 # 禁用：status 在禁用列表中
                 conditions.append(XYAccount.status.in_(inactive_statuses))
-        
+
         # AI回复筛选（从metadata_json中获取）
         if ai_reply is not None:
             if ai_reply:
                 # AI回复开启：兼容 ai_enabled 与历史 enabled 字段
                 conditions.append(
                     or_(
-                        XYAccount.metadata_json["ai_reply_settings"]["ai_enabled"].as_boolean() == True,
-                        XYAccount.metadata_json["ai_reply_settings"]["enabled"].as_boolean() == True,
+                        XYAccount.metadata_json["ai_reply_settings"][
+                            "ai_enabled"
+                        ].as_boolean()
+                        == True,
+                        XYAccount.metadata_json["ai_reply_settings"][
+                            "enabled"
+                        ].as_boolean()
+                        == True,
                     )
                 )
             else:
@@ -141,37 +149,47 @@ class AccountService:
                 conditions.append(
                     or_(
                         XYAccount.metadata_json.is_(None),
-                        XYAccount.metadata_json["ai_reply_settings"]["ai_enabled"].as_boolean() == False,
-                        XYAccount.metadata_json["ai_reply_settings"]["enabled"].as_boolean() == False,
+                        XYAccount.metadata_json["ai_reply_settings"][
+                            "ai_enabled"
+                        ].as_boolean()
+                        == False,
+                        XYAccount.metadata_json["ai_reply_settings"][
+                            "enabled"
+                        ].as_boolean()
+                        == False,
                         and_(
-                            XYAccount.metadata_json["ai_reply_settings"]["ai_enabled"].is_(None),
-                            XYAccount.metadata_json["ai_reply_settings"]["enabled"].is_(None),
-                        )
+                            XYAccount.metadata_json["ai_reply_settings"][
+                                "ai_enabled"
+                            ].is_(None),
+                            XYAccount.metadata_json["ai_reply_settings"]["enabled"].is_(
+                                None
+                            ),
+                        ),
                     )
                 )
-        
+
         # 定时补发货筛选
         if scheduled_redelivery is not None:
             conditions.append(XYAccount.scheduled_redelivery == scheduled_redelivery)
-        
+
         # 定时补评价筛选
         if scheduled_rate is not None:
             conditions.append(XYAccount.scheduled_rate == scheduled_rate)
-        
+
         # 商品擦亮筛选
         if auto_polish is not None:
             conditions.append(XYAccount.auto_polish == auto_polish)
-        
+
         # 自动确认收货筛选
         if auto_confirm is not None:
             conditions.append(XYAccount.auto_confirm == auto_confirm)
-        
+
         # 禁用原因模糊搜索（忽略空白字符串；ilike 大小写不敏感，自动参数化避免 SQL 注入；与项目其它筛选保持风格一致）
         if disable_reason is not None:
             keyword = disable_reason.strip()
             if keyword:
                 conditions.append(XYAccount.disable_reason.ilike(f"%{keyword}%"))
-        
+
         # 账号ID模糊搜索（忽略空白字符串；ilike 自动参数化避免 SQL 注入；与禁用原因模糊搜索保持风格一致）
         if account_id is not None:
             account_id_keyword = account_id.strip()
@@ -198,7 +216,7 @@ class AccountService:
                 conditions.append(XYAccount.account_id.in_(online_ids))
             else:
                 conditions.append(XYAccount.account_id.notin_(online_ids))
-        
+
         # 是否配置密码筛选（账号和密码都配置了才算已配置）
         if has_password is not None:
             if has_password:
@@ -206,9 +224,9 @@ class AccountService:
                 conditions.append(
                     and_(
                         XYAccount.username.isnot(None),
-                        XYAccount.username != '',
+                        XYAccount.username != "",
                         XYAccount.login_password.isnot(None),
-                        XYAccount.login_password != ''
+                        XYAccount.login_password != "",
                     )
                 )
             else:
@@ -216,34 +234,36 @@ class AccountService:
                 conditions.append(
                     or_(
                         XYAccount.username.is_(None),
-                        XYAccount.username == '',
+                        XYAccount.username == "",
                         XYAccount.login_password.is_(None),
-                        XYAccount.login_password == ''
+                        XYAccount.login_password == "",
                     )
                 )
-        
+
         # 应用所有条件
         if conditions:
             base_stmt = base_stmt.where(and_(*conditions))
-        
+
         # 查询总数：直接基于条件统计，避免把整表 SELECT 包进子查询
         count_stmt = select(func.count(XYAccount.id))
         if conditions:
             count_stmt = count_stmt.where(and_(*conditions))
         total_result = await self.session.execute(count_stmt)
         total = total_result.scalar() or 0
-        
+
         # 分页查询：启用账号排在前面，再按创建时间倒序
         from sqlalchemy import case
+
         inactive_statuses_list = ["inactive", "disabled", "suspended", "deleted"]
-        status_order = case(
-            (XYAccount.status.in_(inactive_statuses_list), 1),
-            else_=0
-        )
+        status_order = case((XYAccount.status.in_(inactive_statuses_list), 1), else_=0)
         offset = (page - 1) * page_size
-        stmt = base_stmt.order_by(status_order, XYAccount.created_at.desc()).offset(offset).limit(page_size)
+        stmt = (
+            base_stmt.order_by(status_order, XYAccount.created_at.desc())
+            .offset(offset)
+            .limit(page_size)
+        )
         result = await self.session.execute(stmt)
-        
+
         return list(result.scalars().all()), total
 
     async def list_all_accounts(self) -> list[XYAccount]:
@@ -254,7 +274,7 @@ class AccountService:
 
     async def get_enabled_accounts(self) -> list[XYAccount]:
         """获取所有启用的账号
-        
+
         Returns:
             启用状态的账号列表
         """
@@ -266,14 +286,16 @@ class AccountService:
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 
-    async def get_account_for_user(self, owner_id: int | None, account_identifier: str) -> XYAccount | None:
+    async def get_account_for_user(
+        self, owner_id: int | None, account_identifier: str
+    ) -> XYAccount | None:
         """
         获取指定用户的账号
-        
+
         Args:
             owner_id: 用户ID，如果为 None 则不限制用户（管理员模式）
             account_identifier: 账号标识（支持 account_id 或 unb）
-            
+
         Returns:
             账号对象，如果不存在则返回 None
         """
@@ -294,7 +316,9 @@ class AccountService:
 
         return account
 
-    async def get_accounts_for_user(self, owner_id: int | None, account_ids: list[str]) -> list[XYAccount]:
+    async def get_accounts_for_user(
+        self, owner_id: int | None, account_ids: list[str]
+    ) -> list[XYAccount]:
         if not account_ids:
             return []
         stmt = select(XYAccount).where(XYAccount.account_id.in_(account_ids))
@@ -303,13 +327,17 @@ class AccountService:
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 
-    async def get_account_by_identifier(self, account_identifier: str) -> XYAccount | None:
+    async def get_account_by_identifier(
+        self, account_identifier: str
+    ) -> XYAccount | None:
         """根据账号标识获取账号（不限制用户，管理员使用）"""
         stmt = select(XYAccount).where(XYAccount.account_id == account_identifier)
         result = await self.session.execute(stmt)
         return result.scalars().first()
 
-    async def account_id_exists(self, account_id: str, exclude_pk: int | None = None) -> bool:
+    async def account_id_exists(
+        self, account_id: str, exclude_pk: int | None = None
+    ) -> bool:
         """检查 account_id 是否已存在（全局，不区分所属用户）
 
         Args:
@@ -319,7 +347,9 @@ class AccountService:
         Returns:
             True 表示已存在，False 表示不存在
         """
-        stmt = select(func.count(XYAccount.id)).where(XYAccount.account_id == account_id)
+        stmt = select(func.count(XYAccount.id)).where(
+            XYAccount.account_id == account_id
+        )
         if exclude_pk is not None:
             stmt = stmt.where(XYAccount.id != exclude_pk)
         result = await self.session.execute(stmt)
@@ -363,9 +393,11 @@ class AccountService:
         self.session.add(account)
         await self.session.commit()
 
-    async def update_status(self, account: XYAccount, enabled: bool, disable_reason: str | None = None) -> None:
+    async def update_status(
+        self, account: XYAccount, enabled: bool, disable_reason: str | None = None
+    ) -> None:
         """更新账号状态
-        
+
         Args:
             account: 账号对象
             enabled: 是否启用
@@ -398,7 +430,9 @@ class AccountService:
         self.session.add(account)
         await self.session.commit()
 
-    async def update_message_expire_time(self, account: XYAccount, expire_time: int) -> None:
+    async def update_message_expire_time(
+        self, account: XYAccount, expire_time: int
+    ) -> None:
         """更新相同消息等待时间"""
         account.message_expire_time = expire_time
         self.session.add(account)
@@ -427,13 +461,17 @@ class AccountService:
         self.session.add(account)
         await self.session.commit()
 
-    async def update_scheduled_redelivery(self, account: XYAccount, scheduled_redelivery: bool) -> None:
+    async def update_scheduled_redelivery(
+        self, account: XYAccount, scheduled_redelivery: bool
+    ) -> None:
         """更新定时补发货开关"""
         account.scheduled_redelivery = scheduled_redelivery
         self.session.add(account)
         await self.session.commit()
 
-    async def update_scheduled_rate(self, account: XYAccount, scheduled_rate: bool) -> None:
+    async def update_scheduled_rate(
+        self, account: XYAccount, scheduled_rate: bool
+    ) -> None:
         """更新定时补评价开关"""
         account.scheduled_rate = scheduled_rate
         self.session.add(account)
@@ -551,7 +589,9 @@ class AccountService:
         created = False
         if existing:
             existing.cookie = cookies
-            existing.metadata_json = clear_cookie_refresh_snapshot(existing.metadata_json)
+            existing.metadata_json = clear_cookie_refresh_snapshot(
+                existing.metadata_json
+            )
             existing.username = account
             existing.login_password = password
             existing.show_browser = show_browser
@@ -596,7 +636,9 @@ class AccountService:
         self.session.add(account)
         await self.session.commit()
 
-    async def update_confirm_before_send(self, account: XYAccount, confirm_before_send: bool) -> None:
+    async def update_confirm_before_send(
+        self, account: XYAccount, confirm_before_send: bool
+    ) -> None:
         """更新发货成功再发卡券开关（与send_before_confirm互斥）"""
         values = {"confirm_before_send": confirm_before_send}
         if confirm_before_send:
@@ -609,7 +651,9 @@ class AccountService:
             account.send_before_confirm = False
             account.only_send_card = False
 
-    async def update_send_before_confirm(self, account: XYAccount, send_before_confirm: bool) -> None:
+    async def update_send_before_confirm(
+        self, account: XYAccount, send_before_confirm: bool
+    ) -> None:
         """更新卡券发送成功再确认发货开关（与confirm_before_send互斥）"""
         values = {"send_before_confirm": send_before_confirm}
         if send_before_confirm:
@@ -622,7 +666,9 @@ class AccountService:
             account.confirm_before_send = False
             account.only_send_card = False
 
-    async def update_only_send_card(self, account: XYAccount, only_send_card: bool) -> None:
+    async def update_only_send_card(
+        self, account: XYAccount, only_send_card: bool
+    ) -> None:
         """更新只发卡券开关。开启后关闭自动确认及其它确认顺序设置。"""
         values = {"only_send_card": only_send_card}
         if only_send_card:
@@ -640,9 +686,11 @@ class AccountService:
             account.confirm_before_send = False
             account.send_before_confirm = False
 
-    async def update_auto_red_flower(self, account: XYAccount, auto_red_flower: bool) -> None:
+    async def update_auto_red_flower(
+        self, account: XYAccount, auto_red_flower: bool
+    ) -> None:
         """更新自动求小红花开关
-        
+
         使用显式 UPDATE SQL 写入，避开 ORM 脏状态追踪可能的陷阱，
         确保操作一定会发送 UPDATE 语句到数据库。
         """
@@ -656,11 +704,13 @@ class AccountService:
         # 同步内存对象属性（expire_on_commit=False 下对象属性不会自动刷新）
         account.auto_red_flower = auto_red_flower
 
-    async def update_ai_reply_block_ordered_users(self, account: XYAccount, ai_reply_block_ordered_users: bool) -> None:
+    async def update_ai_reply_block_ordered_users(
+        self, account: XYAccount, ai_reply_block_ordered_users: bool
+    ) -> None:
         """更新已下单用户禁止AI回复开关
-        
+
         使用显式 UPDATE SQL 写入，确保操作一定会发送 UPDATE 语句到数据库。
-        
+
         Args:
             account: 账号对象
             ai_reply_block_ordered_users: 是否禁止对已下单用户进行AI回复
@@ -674,6 +724,30 @@ class AccountService:
         await self.session.commit()
         # 同步内存对象属性（expire_on_commit=False 下对象属性不会自动刷新）
         account.ai_reply_block_ordered_users = ai_reply_block_ordered_users
+
+    async def update_search_only(self, account: XYAccount, search_only: bool) -> None:
+        """更新「仅搜索」标记（写入 xy_accounts.metadata.search_only）
+
+        该标记同时驱动两处行为：
+          1. 搜索网关只在被标记的账号里选号；
+          2. 自动回复链路对该账号整体短路，不再发出任何回复。
+
+        使用显式 UPDATE SQL 整体写回 metadata，避免 ORM 对 JSON 列的原地修改检测不到。
+
+        Args:
+            account: 账号对象
+            search_only: 是否仅用于搜索
+        """
+        metadata = dict(account.metadata_json or {})
+        metadata["search_only"] = bool(search_only)
+        stmt = (
+            update(XYAccount)
+            .where(XYAccount.id == account.id)
+            .values(metadata_json=metadata)
+        )
+        await self.session.execute(stmt)
+        await self.session.commit()
+        account.metadata_json = metadata
 
     async def update_delivery_disabled(
         self,
@@ -730,10 +804,14 @@ class AccountService:
             normalized_reason = reason or None
             normalized_auto_close = bool(auto_close_order)
             # 主动关闭订单关闭时，"关闭后只发卡券"必须强制关闭
-            normalized_only_card = bool(delivery_only_card_after_close) if normalized_auto_close else False
+            normalized_only_card = (
+                bool(delivery_only_card_after_close) if normalized_auto_close else False
+            )
 
         # JSON 字段写入：MySQL 接受 None 表示 NULL；空列表用 None 存以节省空间
-        normalized_excluded_for_db: list[str] | None = normalized_excluded if normalized_excluded else None
+        normalized_excluded_for_db: list[str] | None = (
+            normalized_excluded if normalized_excluded else None
+        )
 
         stmt = (
             update(XYAccount)
@@ -829,51 +907,70 @@ class AccountService:
                 if isinstance(raw, str):
                     try:
                         import json
+
                         raw = json.loads(raw)
                     except Exception:
                         raw = []
                 if isinstance(raw, list):
-                    excluded = [str(x).strip() for x in raw if x is not None and str(x).strip()]
+                    excluded = [
+                        str(x).strip() for x in raw if x is not None and str(x).strip()
+                    ]
 
-            rule_list.append({
-                "rule_code": rule.rule_code,
-                "rule_name": next(
-                    (m["rule_name"] for m in all_metadata if m["rule_code"] == rule.rule_code),
-                    rule.rule_code,
-                ),
-                "rule_description": next(
-                    (m["rule_description"] for m in all_metadata if m["rule_code"] == rule.rule_code),
-                    "",
-                ),
-                "enabled": rule.enabled,
-                "priority": rule.priority,
-                "block_reason": rule.block_reason or "",
-                "auto_close_order": bool(rule.auto_close_order),
-                "only_card_after_close": bool(rule.only_card_after_close),
-                "excluded_item_ids": excluded,
-                "config": rule.config or {},
-                "default_config": next(
-                    (m["default_config"] for m in all_metadata if m["rule_code"] == rule.rule_code),
-                    {},
-                ),
-            })
+            rule_list.append(
+                {
+                    "rule_code": rule.rule_code,
+                    "rule_name": next(
+                        (
+                            m["rule_name"]
+                            for m in all_metadata
+                            if m["rule_code"] == rule.rule_code
+                        ),
+                        rule.rule_code,
+                    ),
+                    "rule_description": next(
+                        (
+                            m["rule_description"]
+                            for m in all_metadata
+                            if m["rule_code"] == rule.rule_code
+                        ),
+                        "",
+                    ),
+                    "enabled": rule.enabled,
+                    "priority": rule.priority,
+                    "block_reason": rule.block_reason or "",
+                    "auto_close_order": bool(rule.auto_close_order),
+                    "only_card_after_close": bool(rule.only_card_after_close),
+                    "excluded_item_ids": excluded,
+                    "config": rule.config or {},
+                    "default_config": next(
+                        (
+                            m["default_config"]
+                            for m in all_metadata
+                            if m["rule_code"] == rule.rule_code
+                        ),
+                        {},
+                    ),
+                }
+            )
 
         # 补充未配置的规则（默认关闭）
         for meta in all_metadata:
             if meta["rule_code"] not in existing_codes:
-                rule_list.append({
-                    "rule_code": meta["rule_code"],
-                    "rule_name": meta["rule_name"],
-                    "rule_description": meta["rule_description"],
-                    "enabled": False,
-                    "priority": meta["default_priority"],
-                    "block_reason": "",
-                    "auto_close_order": False,
-                    "only_card_after_close": False,
-                    "excluded_item_ids": [],
-                    "config": meta["default_config"],
-                    "default_config": meta["default_config"],
-                })
+                rule_list.append(
+                    {
+                        "rule_code": meta["rule_code"],
+                        "rule_name": meta["rule_name"],
+                        "rule_description": meta["rule_description"],
+                        "enabled": False,
+                        "priority": meta["default_priority"],
+                        "block_reason": "",
+                        "auto_close_order": False,
+                        "only_card_after_close": False,
+                        "excluded_item_ids": [],
+                        "config": meta["default_config"],
+                        "default_config": meta["default_config"],
+                    }
+                )
 
         # 按 priority 排序
         rule_list.sort(key=lambda x: x["priority"])

@@ -76,7 +76,46 @@ async def load_search_accounts(
         stmt = stmt.where(XYAccount.owner_id == owner_id)
     stmt = stmt.order_by(XYAccount.account_id)
     accounts = list((await session.execute(stmt)).scalars().all())
-    return [account for account in accounts if (account.cookie or "").strip()]
+    available = [account for account in accounts if (account.cookie or "").strip()]
+
+    # 账号隔离：搜索只使用「专用搜索号」，**绝不回退到自动回复账号**，
+    # 避免搜索风控牵连回复登录态。取号优先级：
+    #   1) xy_user_settings.search_account_config.account_ids —— 显式白名单（兼容旧配置）
+    #   2) xy_accounts.metadata.search_only == true —— /accounts 页面标记的「仅搜索」账号
+    # 两者都没配置时返回空池（路由层给 42001 并提示去 /accounts 标记），不再默认放开全部 active 账号。
+    if owner_id is not None:
+        whitelist: list[str] = []
+        try:
+            from app.services.search_config_service import load_config_account_ids
+
+            whitelist = await load_config_account_ids(session, owner_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                f"【搜索网关】读取搜索账号白名单失败，改用「仅搜索」标记: {exc}"
+            )
+
+        if whitelist:
+            allowed = set(whitelist)
+            available = [
+                account for account in available if account.account_id in allowed
+            ]
+            logger.info(
+                f"【搜索网关】按白名单过滤搜索账号: 名单={sorted(allowed)}，"
+                f"可用={[a.account_id for a in available]}"
+            )
+        else:
+            marked = [
+                account
+                for account in available
+                if bool((account.metadata_json or {}).get("search_only"))
+            ]
+            logger.info(
+                f"【搜索网关】按「仅搜索」标记选号: active={[a.account_id for a in available]}，"
+                f"仅搜索={[a.account_id for a in marked]}"
+            )
+            available = marked
+
+    return available
 
 
 async def search_once(
@@ -121,7 +160,9 @@ async def search_once(
     accounts = await load_search_accounts(session, owner_id)
     if not accounts:
         raise SearchGatewayError(
-            CODE_NO_ACCOUNT, "无可用搜索账号（不存在启用账号或 Cookie 为空）"
+            CODE_NO_ACCOUNT,
+            "无可用搜索账号：请先在 /accounts 页面把专用搜索号标记为「仅搜索」"
+            "（该账号需为启用状态且 Cookie 有效）",
         )
 
     all_ids = [account.account_id for account in accounts]

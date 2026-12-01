@@ -8,9 +8,21 @@
 4. 账号配置更新（备注、自动确认、暂停时长）
 5. 自动启动/停止WebSocket任务
 """
+
 from __future__ import annotations
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response, UploadFile, File, Form, status
+from fastapi import (
+    APIRouter,
+    Body,
+    Depends,
+    HTTPException,
+    Query,
+    Response,
+    UploadFile,
+    File,
+    Form,
+    status,
+)
 from sqlalchemy import func, select, text
 
 from app.api import deps
@@ -37,6 +49,7 @@ from common.schemas.account import (
     AccountReplyDelayUpdate,
     AccountScheduledRedeliveryUpdate,
     AccountScheduledRateUpdate,
+    AccountSearchOnlyUpdate,
     AccountSendBeforeConfirmUpdate,
     AccountOnlySendCardUpdate,
     AccountStatusUpdate,
@@ -87,6 +100,7 @@ def _normalize_delivery_excluded_items(raw: object) -> list[str]:
     if isinstance(candidate, str):
         try:
             import json as _json
+
             candidate = _json.loads(candidate)
         except Exception:
             return []
@@ -103,7 +117,13 @@ def _normalize_delivery_excluded_items(raw: object) -> list[str]:
 
 
 def _normalize_batch_account_ids(account_ids: list[str]) -> list[str]:
-    return list(dict.fromkeys(account_id.strip() for account_id in account_ids if account_id and account_id.strip()))
+    return list(
+        dict.fromkeys(
+            account_id.strip()
+            for account_id in account_ids
+            if account_id and account_id.strip()
+        )
+    )
 
 
 async def _get_batch_account_map(
@@ -113,7 +133,9 @@ async def _get_batch_account_map(
 ) -> tuple[list[str], dict[str, XYAccount]]:
     normalized_account_ids = _normalize_batch_account_ids(account_ids)
     owner_id, _ = resolve_owner_scope(current_user)
-    accounts = await account_service.get_accounts_for_user(owner_id, normalized_account_ids)
+    accounts = await account_service.get_accounts_for_user(
+        owner_id, normalized_account_ids
+    )
     return normalized_account_ids, {account.account_id: account for account in accounts}
 
 
@@ -163,15 +185,16 @@ async def list_cookie_options(
 async def list_cookie_details(
     current_user: User = Depends(deps.get_current_active_user),
     account_service: AccountService = Depends(deps.get_account_service),
-    session = Depends(deps.get_db_session),
+    session=Depends(deps.get_db_session),
 ) -> list[AccountDetail]:
     """Return legacy-compatible cookie details payload.
     管理员返回所有账号，普通用户返回自己的账号。
     """
     from sqlalchemy import text
+
     owner_id, _ = resolve_owner_scope(current_user)
     accounts = await account_service.list_accounts(owner_id)
-    
+
     # 获取所有账号的消息过滤规则数量
     account_ids = [acc.account_id for acc in accounts]
     filter_counts = {}
@@ -187,7 +210,7 @@ async def list_cookie_details(
         result = await session.execute(sql, params)
         for row in result.fetchall():
             filter_counts[row.account_id] = row.count
-    
+
     details: list[AccountDetail] = []
     for account in accounts:
         details.append(
@@ -208,19 +231,28 @@ async def list_cookie_details(
                 delivery_disabled=bool(account.delivery_disabled),
                 delivery_disabled_reason=account.delivery_disabled_reason or "",
                 auto_close_order=bool(account.auto_close_order),
-                delivery_only_card_after_close=bool(account.delivery_only_card_after_close),
+                delivery_only_card_after_close=bool(
+                    account.delivery_only_card_after_close
+                ),
                 delivery_disabled_excluded_item_ids=_normalize_delivery_excluded_items(
                     account.delivery_disabled_excluded_items
                 ),
                 remark=account.remark or "",
-                pause_duration=account.pause_duration if account.pause_duration is not None else 10,
-                message_expire_time=account.message_expire_time if account.message_expire_time is not None else 3600,
-                reply_delay_seconds=account.reply_delay_seconds if account.reply_delay_seconds is not None else 0,
+                pause_duration=account.pause_duration
+                if account.pause_duration is not None
+                else 10,
+                message_expire_time=account.message_expire_time
+                if account.message_expire_time is not None
+                else 3600,
+                reply_delay_seconds=account.reply_delay_seconds
+                if account.reply_delay_seconds is not None
+                else 0,
                 username=account.username or "",
                 login_password=account.login_password or "",
                 show_browser=bool(account.show_browser),
                 disable_reason=account.disable_reason or "",
                 filter_count=filter_counts.get(account.account_id, 0),
+                search_only=bool((account.metadata_json or {}).get("search_only")),
             )
         )
     return details
@@ -232,23 +264,35 @@ async def list_cookie_details_paginated(
     page_size: int = Query(default=20, ge=1, le=100, description="每页数量"),
     status: str | None = Query(default=None, description="状态筛选：active/inactive"),
     ai_reply: bool | None = Query(default=None, description="AI回复开关筛选"),
-    scheduled_redelivery: bool | None = Query(default=None, description="定时补发货筛选"),
+    scheduled_redelivery: bool | None = Query(
+        default=None, description="定时补发货筛选"
+    ),
     scheduled_rate: bool | None = Query(default=None, description="定时补评价筛选"),
     auto_polish: bool | None = Query(default=None, description="商品擦亮筛选"),
     auto_confirm: bool | None = Query(default=None, description="自动确认收货筛选"),
     has_password: bool | None = Query(default=None, description="是否配置密码筛选"),
-    online: bool | None = Query(default=None, description="在线状态筛选：true=在线/false=离线"),
-    disable_reason: str | None = Query(default=None, max_length=255, description="禁用原因模糊搜索关键词"),
-    account_id: str | None = Query(default=None, max_length=255, description="账号ID模糊搜索关键词"),
-    owner_username: str | None = Query(default=None, max_length=255, description="所属用户名模糊搜索关键词（管理员按账号归属用户筛选）"),
+    online: bool | None = Query(
+        default=None, description="在线状态筛选：true=在线/false=离线"
+    ),
+    disable_reason: str | None = Query(
+        default=None, max_length=255, description="禁用原因模糊搜索关键词"
+    ),
+    account_id: str | None = Query(
+        default=None, max_length=255, description="账号ID模糊搜索关键词"
+    ),
+    owner_username: str | None = Query(
+        default=None,
+        max_length=255,
+        description="所属用户名模糊搜索关键词（管理员按账号归属用户筛选）",
+    ),
     current_user: User = Depends(deps.get_current_active_user),
     account_service: AccountService = Depends(deps.get_account_service),
-    session = Depends(deps.get_db_session),
+    session=Depends(deps.get_db_session),
 ):
     """获取账号详情列表（分页），支持多条件筛选
-    
+
     管理员返回所有账号，普通用户返回自己的账号。
-    
+
     筛选条件：
     - status: 状态（active=启用, inactive=禁用）
     - ai_reply: AI回复开关（true/false）
@@ -287,7 +331,7 @@ async def list_cookie_details_paginated(
         online_account_ids=list(online_ids),
         owner_username=owner_username,
     )
-    
+
     # 获取所有账号的消息过滤规则数量
     account_ids = [acc.account_id for acc in accounts]
     account_pks = [acc.id for acc in accounts]
@@ -330,51 +374,66 @@ async def list_cookie_details_paginated(
             keyword_counts[row.account_id] = row.count
 
     if account_ids:
-        today_reply_counts = await AutoReplyStatsService(session).get_today_success_reply_counts_by_account(account_ids)
+        today_reply_counts = await AutoReplyStatsService(
+            session
+        ).get_today_success_reply_counts_by_account(account_ids)
 
     details = []
     for account in accounts:
         ai_settings = (account.metadata_json or {}).get("ai_reply_settings") or {}
-        details.append({
-            "pk": account.id,  # 数据库主键
-            "id": account.account_id,
-            "value": account.cookie or "",
-            "enabled": _status_to_enabled(account.status),
-            "online": account.account_id in online_ids,
-            "auto_confirm": bool(account.auto_confirm),
-            "scheduled_redelivery": bool(account.scheduled_redelivery),
-            "scheduled_rate": bool(account.scheduled_rate),
-            "auto_polish": bool(account.auto_polish),
-            "confirm_before_send": bool(account.confirm_before_send),
-            "send_before_confirm": bool(account.send_before_confirm),
-            "only_send_card": bool(account.only_send_card),
-            "auto_red_flower": bool(account.auto_red_flower),
-            "ai_reply_block_ordered_users": bool(account.ai_reply_block_ordered_users),
-            "delivery_disabled": bool(account.delivery_disabled),
-            "delivery_disabled_reason": account.delivery_disabled_reason or "",
-            "auto_close_order": bool(account.auto_close_order),
-            "delivery_only_card_after_close": bool(account.delivery_only_card_after_close),
-            "delivery_disabled_excluded_item_ids": _normalize_delivery_excluded_items(
-                account.delivery_disabled_excluded_items
-            ),
-            "remark": account.remark or "",
-            "pause_duration": account.pause_duration if account.pause_duration is not None else 10,
-            "message_expire_time": account.message_expire_time if account.message_expire_time is not None else 3600,
-            "reply_delay_seconds": account.reply_delay_seconds if account.reply_delay_seconds is not None else 0,
-            "username": account.username or "",
-            "login_password": account.login_password or "",
-            "show_browser": bool(account.show_browser),
-            "disable_reason": account.disable_reason or "",
-            "filter_count": filter_counts.get(account.account_id, 0),
-            "today_reply_count": today_reply_counts.get(account.account_id, 0),
-            "keyword_count": keyword_counts.get(account.id, 0),
-            "ai_enabled": read_ai_enabled(ai_settings),
-            "owner_id": account.owner_id,
-            "owner_username": owner_username_map.get(account.owner_id, ""),
-            "created_at": safe_isoformat(account.created_at),
-            "updated_at": safe_isoformat(account.updated_at),
-        })
-    
+        details.append(
+            {
+                "pk": account.id,  # 数据库主键
+                "id": account.account_id,
+                "value": account.cookie or "",
+                "enabled": _status_to_enabled(account.status),
+                "online": account.account_id in online_ids,
+                "auto_confirm": bool(account.auto_confirm),
+                "scheduled_redelivery": bool(account.scheduled_redelivery),
+                "scheduled_rate": bool(account.scheduled_rate),
+                "auto_polish": bool(account.auto_polish),
+                "confirm_before_send": bool(account.confirm_before_send),
+                "send_before_confirm": bool(account.send_before_confirm),
+                "only_send_card": bool(account.only_send_card),
+                "auto_red_flower": bool(account.auto_red_flower),
+                "ai_reply_block_ordered_users": bool(
+                    account.ai_reply_block_ordered_users
+                ),
+                "delivery_disabled": bool(account.delivery_disabled),
+                "delivery_disabled_reason": account.delivery_disabled_reason or "",
+                "auto_close_order": bool(account.auto_close_order),
+                "delivery_only_card_after_close": bool(
+                    account.delivery_only_card_after_close
+                ),
+                "delivery_disabled_excluded_item_ids": _normalize_delivery_excluded_items(
+                    account.delivery_disabled_excluded_items
+                ),
+                "remark": account.remark or "",
+                "pause_duration": account.pause_duration
+                if account.pause_duration is not None
+                else 10,
+                "message_expire_time": account.message_expire_time
+                if account.message_expire_time is not None
+                else 3600,
+                "reply_delay_seconds": account.reply_delay_seconds
+                if account.reply_delay_seconds is not None
+                else 0,
+                "username": account.username or "",
+                "login_password": account.login_password or "",
+                "show_browser": bool(account.show_browser),
+                "disable_reason": account.disable_reason or "",
+                "filter_count": filter_counts.get(account.account_id, 0),
+                "today_reply_count": today_reply_counts.get(account.account_id, 0),
+                "keyword_count": keyword_counts.get(account.id, 0),
+                "ai_enabled": read_ai_enabled(ai_settings),
+                "search_only": bool((account.metadata_json or {}).get("search_only")),
+                "owner_id": account.owner_id,
+                "owner_username": owner_username_map.get(account.owner_id, ""),
+                "created_at": safe_isoformat(account.created_at),
+                "updated_at": safe_isoformat(account.updated_at),
+            }
+        )
+
     return {
         "success": True,
         "data": details,
@@ -392,7 +451,7 @@ async def _get_account_or_404(
 ) -> XYAccount:
     """
     获取账号，如果不存在或无权限则抛出404
-    
+
     权限规则：
     - 管理员可以访问所有账号
     - 普通用户只能访问自己的账号
@@ -402,15 +461,23 @@ async def _get_account_or_404(
     owner_id, is_admin = resolve_owner_scope(current_user)
     # 管理员可以访问所有账号
     if is_admin:
-        logger.info(f"管理员 {current_user.username} 访问账号 {account_id}，owner_id=None")
+        logger.info(
+            f"管理员 {current_user.username} 访问账号 {account_id}，owner_id=None"
+        )
     else:
-        logger.info(f"普通用户 {current_user.username} (ID:{current_user.id}) 访问账号 {account_id}，owner_id={owner_id}")
-    
+        logger.info(
+            f"普通用户 {current_user.username} (ID:{current_user.id}) 访问账号 {account_id}，owner_id={owner_id}"
+        )
+
     account = await account_service.get_account_for_user(owner_id, account_id)
     if not account:
-        logger.warning(f"账号 {account_id} 不存在或用户 {current_user.username} 无权限访问")
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="账号不存在或无权限访问")
-    
+        logger.warning(
+            f"账号 {account_id} 不存在或用户 {current_user.username} 无权限访问"
+        )
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="账号不存在或无权限访问"
+        )
+
     logger.info(f"成功获取账号 {account_id}，所有者ID: {account.owner_id}")
     return account
 
@@ -432,7 +499,9 @@ async def _update_account_status_and_task(
     )
 
     if enabled:
-        task_result = await websocket_client.start_account(account.account_id, account.cookie or "", account.owner_id)
+        task_result = await websocket_client.start_account(
+            account.account_id, account.cookie or "", account.owner_id
+        )
     else:
         task_result = await websocket_client.stop_account(account.account_id)
 
@@ -443,8 +512,12 @@ async def _update_account_status_and_task(
         task_message = task_result.get("message")
 
     if not task_success:
-        await account_service.update_status(account, current_enabled, original_disable_reason)
-        return False, task_message or ("账号任务启动失败" if enabled else "账号任务停止失败")
+        await account_service.update_status(
+            account, current_enabled, original_disable_reason
+        )
+        return False, task_message or (
+            "账号任务启动失败" if enabled else "账号任务停止失败"
+        )
 
     return True, None
 
@@ -455,6 +528,7 @@ async def get_available_delivery_block_rules(
 ) -> ApiResponse:
     """获取所有可用的禁止发货规则类型（前端展示用）"""
     from common.services.delivery_block_rule_meta import get_all_rule_metadata
+
     metadata = get_all_rule_metadata()
     return ApiResponse(success=True, message="获取成功", data=metadata)
 
@@ -466,14 +540,22 @@ async def create_account(
     account_service: AccountService = Depends(deps.get_account_service),
 ) -> ApiResponse:
     try:
-        account = await account_service.create_account(current_user.id, payload.id, payload.value)
-        
+        account = await account_service.create_account(
+            current_user.id, payload.id, payload.value
+        )
+
         # 启动WebSocket任务（通过HTTP调用WebSocket服务）
         from app.services.websocket_client import websocket_client
-        task_result = await websocket_client.start_account(account.account_id, account.cookie or "", account.owner_id)
+
+        task_result = await websocket_client.start_account(
+            account.account_id, account.cookie or "", account.owner_id
+        )
         if isinstance(task_result, dict) and not task_result.get("success", True):
-            return ApiResponse(success=False, message=task_result.get("message") or "账号已添加，但启动任务失败")
-        
+            return ApiResponse(
+                success=False,
+                message=task_result.get("message") or "账号已添加，但启动任务失败",
+            )
+
     except ValueError as exc:
         return ApiResponse(success=False, message=str(exc))
     except Exception as exc:
@@ -490,11 +572,12 @@ async def update_account_cookie(
 ) -> ApiResponse:
     account = await _get_account_or_404(current_user, account_id, account_service)
     await account_service.update_cookie(account, payload.value)
-    
+
     # 更新Cookie并重启WebSocket任务（通过HTTP调用WebSocket服务）
     from app.services.websocket_client import websocket_client
+
     await websocket_client.restart_account(account_id)
-    
+
     return ApiResponse(success=True, message="Cookie 已更新")
 
 
@@ -506,7 +589,9 @@ async def update_account_status(
     account_service: AccountService = Depends(deps.get_account_service),
 ) -> ApiResponse:
     account = await _get_account_or_404(current_user, account_id, account_service)
-    success, error_message = await _update_account_status_and_task(account, payload.enabled, account_service)
+    success, error_message = await _update_account_status_and_task(
+        account, payload.enabled, account_service
+    )
     if not success:
         return ApiResponse(success=False, message=error_message or "账号状态更新失败")
     return ApiResponse(success=True, message="账号状态已更新")
@@ -518,7 +603,9 @@ async def update_accounts_status_batch(
     current_user: User = Depends(deps.get_current_active_user),
     account_service: AccountService = Depends(deps.get_account_service),
 ) -> ApiResponse:
-    account_ids, account_map = await _get_batch_account_map(current_user, payload.account_ids, account_service)
+    account_ids, account_map = await _get_batch_account_map(
+        current_user, payload.account_ids, account_service
+    )
     if not account_ids:
         return ApiResponse(
             success=False,
@@ -537,16 +624,27 @@ async def update_accounts_status_batch(
     for account_id in account_ids:
         account = account_map.get(account_id)
         if not account:
-            failed_items.append({"account_id": account_id, "message": "账号不存在或无权限访问"})
+            failed_items.append(
+                {"account_id": account_id, "message": "账号不存在或无权限访问"}
+            )
             continue
 
-        success, error_message = await _update_account_status_and_task(account, payload.enabled, account_service)
+        success, error_message = await _update_account_status_and_task(
+            account, payload.enabled, account_service
+        )
         if success:
             success_ids.append(account_id)
         else:
-            failed_items.append({"account_id": account_id, "message": error_message or "账号状态更新失败"})
+            failed_items.append(
+                {
+                    "account_id": account_id,
+                    "message": error_message or "账号状态更新失败",
+                }
+            )
 
-    return _build_batch_operation_response("启动" if payload.enabled else "禁用", success_ids, failed_items)
+    return _build_batch_operation_response(
+        "启动" if payload.enabled else "禁用", success_ids, failed_items
+    )
 
 
 @router.put("/close-notice/batch", response_model=ApiResponse)
@@ -555,7 +653,9 @@ async def close_accounts_notice_batch(
     current_user: User = Depends(deps.get_current_active_user),
     account_service: AccountService = Depends(deps.get_account_service),
 ) -> ApiResponse:
-    account_ids, account_map = await _get_batch_account_map(current_user, payload.account_ids, account_service)
+    account_ids, account_map = await _get_batch_account_map(
+        current_user, payload.account_ids, account_service
+    )
     if not account_ids:
         return ApiResponse(
             success=False,
@@ -574,14 +674,20 @@ async def close_accounts_notice_batch(
     for account_id in account_ids:
         account = account_map.get(account_id)
         if not account:
-            failed_items.append({"account_id": account_id, "message": "账号不存在或无权限访问"})
+            failed_items.append(
+                {"account_id": account_id, "message": "账号不存在或无权限访问"}
+            )
             continue
 
-        success, error_message = await close_account_notice(account.account_id, account.cookie or "", "账号管理关闭通知")
+        success, error_message = await close_account_notice(
+            account.account_id, account.cookie or "", "账号管理关闭通知"
+        )
         if success:
             success_ids.append(account_id)
         else:
-            failed_items.append({"account_id": account_id, "message": error_message or "关闭通知失败"})
+            failed_items.append(
+                {"account_id": account_id, "message": error_message or "关闭通知失败"}
+            )
 
     return _build_batch_operation_response("关闭通知", success_ids, failed_items)
 
@@ -603,12 +709,19 @@ async def clear_token_cache_batch(
     import asyncio as _asyncio
     from loguru import logger as _logger
 
-    account_ids, account_map = await _get_batch_account_map(current_user, payload.account_ids, account_service)
+    account_ids, account_map = await _get_batch_account_map(
+        current_user, payload.account_ids, account_service
+    )
     if not account_ids:
         return ApiResponse(
             success=False,
             message="请选择至少一个账号",
-            data={"success_count": 0, "failed_count": 0, "success_ids": [], "failed_items": []},
+            data={
+                "success_count": 0,
+                "failed_count": 0,
+                "success_ids": [],
+                "failed_items": [],
+            },
         )
 
     success_ids: list[str] = []
@@ -617,7 +730,9 @@ async def clear_token_cache_batch(
     for account_id in account_ids:
         account = account_map.get(account_id)
         if not account:
-            failed_items.append({"account_id": account_id, "message": "账号不存在或无权限访问"})
+            failed_items.append(
+                {"account_id": account_id, "message": "账号不存在或无权限访问"}
+            )
             continue
 
         unb = account.unb or ""
@@ -625,12 +740,15 @@ async def clear_token_cache_batch(
             # unb 字段为空时，尝试从 cookie 中解析
             try:
                 from common.utils.xianyu_utils import trans_cookies
+
                 cookie_dict = trans_cookies(account.cookie or "")
                 unb = cookie_dict.get("unb", "")
             except Exception:
                 pass
         if not unb:
-            failed_items.append({"account_id": account_id, "message": "账号缺少unb信息，无法清除缓存"})
+            failed_items.append(
+                {"account_id": account_id, "message": "账号缺少unb信息，无法清除缓存"}
+            )
             continue
 
         try:
@@ -650,26 +768,38 @@ async def clear_token_cache_batch(
             )
 
             # 2. 禁用账号
-            disable_ok, disable_err = await _update_account_status_and_task(account, False, account_service)
+            disable_ok, disable_err = await _update_account_status_and_task(
+                account, False, account_service
+            )
             if not disable_ok:
-                failed_items.append({"account_id": account_id, "message": f"禁用失败: {disable_err}"})
+                failed_items.append(
+                    {"account_id": account_id, "message": f"禁用失败: {disable_err}"}
+                )
                 continue
 
             # 短暂等待确保websocket任务完全停止
             await _asyncio.sleep(1)
 
             # 3. 重新启用账号
-            enable_ok, enable_err = await _update_account_status_and_task(account, True, account_service)
+            enable_ok, enable_err = await _update_account_status_and_task(
+                account, True, account_service
+            )
             if not enable_ok:
-                failed_items.append({"account_id": account_id, "message": f"重新启用失败: {enable_err}"})
+                failed_items.append(
+                    {"account_id": account_id, "message": f"重新启用失败: {enable_err}"}
+                )
                 continue
 
             success_ids.append(account_id)
         except Exception as exc:
             _logger.error(f"[清除Token缓存] 账号 {account_id} 处理异常: {exc}")
-            failed_items.append({"account_id": account_id, "message": f"处理异常: {str(exc)}"})
+            failed_items.append(
+                {"account_id": account_id, "message": f"处理异常: {str(exc)}"}
+            )
 
-    return _build_batch_operation_response("清除Token缓存并重启", success_ids, failed_items)
+    return _build_batch_operation_response(
+        "清除Token缓存并重启", success_ids, failed_items
+    )
 
 
 @router.put("/{account_id}/remark", response_model=ApiResponse)
@@ -682,6 +812,27 @@ async def update_account_remark(
     account = await _get_account_or_404(current_user, account_id, account_service)
     await account_service.update_remark(account, payload.remark)
     return ApiResponse(success=True, message="备注已更新")
+
+
+@router.put("/{account_id}/search-only", response_model=ApiResponse)
+async def update_account_search_only(
+    account_id: str,
+    payload: AccountSearchOnlyUpdate,
+    current_user: User = Depends(deps.get_current_active_user),
+    account_service: AccountService = Depends(deps.get_account_service),
+) -> ApiResponse:
+    """标记账号是否「仅用于搜索」。
+
+    标记为 true 后：搜索网关只在这些账号中选号；自动回复链路对该账号整体短路。
+    """
+    account = await _get_account_or_404(current_user, account_id, account_service)
+    await account_service.update_search_only(account, payload.search_only)
+    message = (
+        "已标记为「仅搜索」（不参与任何自动回复）"
+        if payload.search_only
+        else "已取消「仅搜索」标记"
+    )
+    return ApiResponse(success=True, message=message)
 
 
 @router.put("/{account_id}/auto-confirm", response_model=ApiResponse)
@@ -717,7 +868,9 @@ async def update_account_message_expire_time(
 ) -> ApiResponse:
     """更新相同消息等待时间"""
     account = await _get_account_or_404(current_user, account_id, account_service)
-    await account_service.update_message_expire_time(account, payload.message_expire_time)
+    await account_service.update_message_expire_time(
+        account, payload.message_expire_time
+    )
     return ApiResponse(success=True, message="相同消息等待时间已更新")
 
 
@@ -761,7 +914,9 @@ async def update_account_scheduled_redelivery(
 ) -> ApiResponse:
     """更新定时补发货开关"""
     account = await _get_account_or_404(current_user, account_id, account_service)
-    await account_service.update_scheduled_redelivery(account, payload.scheduled_redelivery)
+    await account_service.update_scheduled_redelivery(
+        account, payload.scheduled_redelivery
+    )
     return ApiResponse(success=True, message="定时补发货设置已更新")
 
 
@@ -800,7 +955,9 @@ async def update_account_confirm_before_send(
 ) -> ApiResponse:
     """更新发货成功再发卡券开关"""
     account = await _get_account_or_404(current_user, account_id, account_service)
-    await account_service.update_confirm_before_send(account, payload.confirm_before_send)
+    await account_service.update_confirm_before_send(
+        account, payload.confirm_before_send
+    )
     return ApiResponse(success=True, message="发货成功再发卡券设置已更新")
 
 
@@ -813,7 +970,9 @@ async def update_account_send_before_confirm(
 ) -> ApiResponse:
     """更新卡券发送成功再确认发货开关"""
     account = await _get_account_or_404(current_user, account_id, account_service)
-    await account_service.update_send_before_confirm(account, payload.send_before_confirm)
+    await account_service.update_send_before_confirm(
+        account, payload.send_before_confirm
+    )
     return ApiResponse(success=True, message="卡券发送成功再确认发货设置已更新")
 
 
@@ -852,7 +1011,9 @@ async def update_account_ai_reply_block_ordered_users(
 ) -> ApiResponse:
     """更新已下单用户禁止AI回复开关"""
     account = await _get_account_or_404(current_user, account_id, account_service)
-    await account_service.update_ai_reply_block_ordered_users(account, payload.ai_reply_block_ordered_users)
+    await account_service.update_ai_reply_block_ordered_users(
+        account, payload.ai_reply_block_ordered_users
+    )
     return ApiResponse(success=True, message="已下单用户禁止AI回复设置已更新")
 
 
@@ -911,11 +1072,12 @@ async def delete_account(
     account_service: AccountService = Depends(deps.get_account_service),
 ) -> ApiResponse:
     account = await _get_account_or_404(current_user, account_id, account_service)
-    
+
     # 先停止WebSocket任务（通过HTTP调用WebSocket服务）
     from app.services.websocket_client import websocket_client
+
     await websocket_client.stop_account(account_id)
-    
+
     await account_service.delete_account(account)
     return ApiResponse(success=True, message="账号已删除")
 
@@ -923,10 +1085,10 @@ async def delete_account(
 @router.get("/stats", response_model=ApiResponse)
 async def get_account_stats(
     current_user: User = Depends(deps.get_current_active_user),
-    session = Depends(deps.get_db_session),
+    session=Depends(deps.get_db_session),
 ) -> ApiResponse:
     """获取账号统计数据（包含关键词总数）
-    
+
     返回：
     - total_accounts: 总账号数
     - active_accounts: 启用账号数
@@ -950,7 +1112,7 @@ async def get_account_stats(
 @router.get("/stats/order-trend", response_model=ApiResponse)
 async def get_order_amount_trend(
     current_user: User = Depends(deps.get_current_active_user),
-    session = Depends(deps.get_db_session),
+    session=Depends(deps.get_db_session),
 ) -> ApiResponse:
     """获取近30天每日订单金额趋势
 
@@ -959,9 +1121,13 @@ async def get_order_amount_trend(
     - 排除已关闭/已取消的订单
     """
     owner_id, _ = resolve_owner_scope(current_user)
-    trend_data = await DashboardStatsService(session).get_order_amount_trend(owner_id=owner_id, days=30)
+    trend_data = await DashboardStatsService(session).get_order_amount_trend(
+        owner_id=owner_id, days=30
+    )
 
-    return ApiResponse(success=True, message="获取订单金额趋势成功", data={"trend": trend_data})
+    return ApiResponse(
+        success=True, message="获取订单金额趋势成功", data={"trend": trend_data}
+    )
 
 
 @router.post("/export")
@@ -1012,6 +1178,7 @@ async def export_accounts(
         )
     except Exception as exc:
         from loguru import logger
+
         logger.error(f"导出账号数据失败: {exc}")
         raise HTTPException(status_code=500, detail=f"导出失败: {str(exc)}")
 
@@ -1083,31 +1250,51 @@ async def renew_account_login(
                 account = result.scalars().first()
 
                 if not account:
-                    results.append({"account_id": account_id, "success": False, "message": "账号不存在"})
+                    results.append(
+                        {
+                            "account_id": account_id,
+                            "success": False,
+                            "message": "账号不存在",
+                        }
+                    )
                     failed_count += 1
                     continue
 
                 cookies_str = account.cookie or ""
                 if not cookies_str.strip():
-                    results.append({"account_id": account_id, "success": False, "message": "账号Cookie为空"})
+                    results.append(
+                        {
+                            "account_id": account_id,
+                            "success": False,
+                            "message": "账号Cookie为空",
+                        }
+                    )
                     failed_count += 1
                     continue
 
                 # 调用共通服务执行接口续期
-                renew_result = await cookie_renew_api_service.renew(cookies_str, account_id)
+                renew_result = await cookie_renew_api_service.renew(
+                    cookies_str, account_id
+                )
 
                 # 不管续期是否成功，只要有Cookie字段更新就先写入数据库
-                if renew_result.updated_cookie_names and renew_result.new_cookies_str != cookies_str:
+                if (
+                    renew_result.updated_cookie_names
+                    and renew_result.new_cookies_str != cookies_str
+                ):
                     account.cookie = renew_result.new_cookies_str
                     await session.commit()
 
                 if not renew_result.success:
-                    results.append({
-                        "account_id": account_id,
-                        "account_name": account.account_id,
-                        "success": False,
-                        "message": renew_result.api_message or "续期接口未返回有效Cookie",
-                    })
+                    results.append(
+                        {
+                            "account_id": account_id,
+                            "account_name": account.account_id,
+                            "success": False,
+                            "message": renew_result.api_message
+                            or "续期接口未返回有效Cookie",
+                        }
+                    )
                     failed_count += 1
                     continue
 
@@ -1120,38 +1307,56 @@ async def renew_account_login(
                 # 通知 WebSocket 服务启动/重启账号任务
                 try:
                     from app.services.websocket_client import websocket_client
-                    await websocket_client.start_account(account.account_id, renew_result.new_cookies_str or cookies_str, account.owner_id)
+
+                    await websocket_client.start_account(
+                        account.account_id,
+                        renew_result.new_cookies_str or cookies_str,
+                        account.owner_id,
+                    )
                 except Exception as ws_e:
                     from loguru import logger
-                    logger.warning(f"账号 {account.account_id} 续期成功但启动WebSocket任务失败: {ws_e}")
+
+                    logger.warning(
+                        f"账号 {account.account_id} 续期成功但启动WebSocket任务失败: {ws_e}"
+                    )
 
                 if renew_result.updated_cookie_names:
-                    results.append({
-                        "account_id": account_id,
-                        "account_name": account.account_id,
-                        "success": True,
-                        "message": f"续期成功，更新了 {len(renew_result.updated_cookie_names)} 个字段：{', '.join(renew_result.updated_cookie_names)}",
-                    })
+                    results.append(
+                        {
+                            "account_id": account_id,
+                            "account_name": account.account_id,
+                            "success": True,
+                            "message": f"续期成功，更新了 {len(renew_result.updated_cookie_names)} 个字段：{', '.join(renew_result.updated_cookie_names)}",
+                        }
+                    )
                 else:
-                    results.append({
-                        "account_id": account_id,
-                        "account_name": account.account_id,
-                        "success": True,
-                        "message": "续期成功，Cookie无变化",
-                    })
+                    results.append(
+                        {
+                            "account_id": account_id,
+                            "account_name": account.account_id,
+                            "success": True,
+                            "message": "续期成功，Cookie无变化",
+                        }
+                    )
                 success_count += 1
 
             except Exception as e:
                 await session.rollback()
-                results.append({
-                    "account_id": account_id,
-                    "success": False,
-                    "message": f"续期异常: {str(e)}",
-                })
+                results.append(
+                    {
+                        "account_id": account_id,
+                        "success": False,
+                        "message": f"续期异常: {str(e)}",
+                    }
+                )
                 failed_count += 1
 
     return ApiResponse(
         success=True,
         message=f"批量续期完成：成功 {success_count} 个，失败 {failed_count} 个",
-        data={"results": results, "success_count": success_count, "failed_count": failed_count},
+        data={
+            "results": results,
+            "success_count": success_count,
+            "failed_count": failed_count,
+        },
     )

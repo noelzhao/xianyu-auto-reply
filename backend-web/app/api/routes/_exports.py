@@ -64,6 +64,7 @@ from . import (
     external_category,
     external_publish,
     external_search,
+    external_search_config,
     proxy,
     refund_cancel,
     qr_login,
@@ -149,6 +150,9 @@ api_router.include_router(
 api_router.include_router(
     external_search.router, tags=["公开商品搜索"]
 )  # 已定义prefix="/external/search"
+api_router.include_router(
+    external_search_config.router, tags=["公开搜索配置"]
+)  # 已定义prefix="/external/search-config"
 api_router.include_router(
     keywords.router, prefix="/keywords-with-item-id", tags=["关键词管理"]
 )

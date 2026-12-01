@@ -89,7 +89,8 @@ export const getAccountDetailsPaginated = async (
     filter_count?: number
     today_reply_count?: number
     keyword_count?: number
-    ai_enabled?: boolean
+ai_enabled?: boolean
+    search_only?: boolean
     owner_id?: number
     owner_username?: string
     created_at?: string
@@ -168,7 +169,8 @@ export const getAccountDetailsPaginated = async (
       filter_count: item.filter_count || 0,
       today_reply_count: item.today_reply_count || 0,
       keywordCount: item.keyword_count || 0,
-      aiEnabled: item.ai_enabled || false,
+aiEnabled: item.ai_enabled || false,
+      searchOnly: item.search_only || false,
       owner_id: item.owner_id,
       owner_username: item.owner_username || '',
       use_ai_reply: false,
@@ -229,6 +231,11 @@ export const renewAccountLoginBatch = (accountIds: string[]): Promise<ApiRespons
 // 更新账号备注
 export const updateAccountRemark = (id: string, remark: string): Promise<ApiResponse> => {
   return put(`${COOKIE_PREFIX}/${id}/remark`, { remark })
+}
+
+// 更新「仅搜索」标记：为 true 时该账号只用于搜索，不参与任何自动回复
+export const updateAccountSearchOnly = (id: string, searchOnly: boolean): Promise<ApiResponse> => {
+  return put(`${COOKIE_PREFIX}/${id}/search-only`, { search_only: searchOnly })
 }
 
 // 更新账号自动确认设置

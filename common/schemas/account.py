@@ -44,6 +44,8 @@ class AccountDetail(BaseModel):
     show_browser: bool = False
     disable_reason: str | None = None
     filter_count: int = 0  # 消息过滤规则数量
+    # 「仅搜索」标记：为 true 时该账号不参与任何自动回复（关键词/默认/AI 全部短路）
+    search_only: bool = False
 
 
 class AccountOption(BaseModel):
@@ -146,6 +148,11 @@ class AccountAutoRedFlowerUpdate(BaseModel):
 class AccountAiReplyBlockOrderedUsersUpdate(BaseModel):
     """已下单用户禁止AI回复开关更新"""
     ai_reply_block_ordered_users: bool = Field(..., description="已下单用户禁止AI回复开关")
+
+
+class AccountSearchOnlyUpdate(BaseModel):
+    """「仅搜索」标记更新"""
+    search_only: bool = Field(..., description="是否仅用于搜索（true 时该账号不参与任何自动回复）")
 
 
 class AccountDeliveryDisabledUpdate(BaseModel):

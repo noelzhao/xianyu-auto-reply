@@ -106,7 +106,11 @@ async def external_search(
 
     accounts = await load_search_accounts(session, owner_id)
     if not accounts:
-        return external_error(42001, "无可用搜索账号（不存在启用账号或 Cookie 为空）")
+        return external_error(
+            42001,
+            "无可用搜索账号：请先在 /accounts 页面把专用搜索号标记为「仅搜索」"
+            "（该账号需为启用状态且 Cookie 有效）",
+        )
 
     try:
         result = await search_once(

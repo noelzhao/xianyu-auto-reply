@@ -77,7 +77,8 @@ export interface Account {
 export interface AccountDetail extends Account {
   keywords?: Keyword[]
   keywordCount?: number
-  aiEnabled?: boolean
+aiEnabled?: boolean
+  searchOnly?: boolean  // 「仅搜索」标记：true 时该账号不参与任何自动回复，仅用于搜索
   message_expire_time?: number
   reply_delay_seconds?: number
   filter_count?: number  // 消息过滤规则数量
